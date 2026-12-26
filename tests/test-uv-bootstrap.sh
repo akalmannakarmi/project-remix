@@ -43,8 +43,9 @@ export PATH="$BIN:/usr/bin:/bin"
 export HOME="$TMP/new-home"
 mkdir -p "$HOME"
 source "$ROOT/scripts/uv-bootstrap.sh"
-ensure_python
+ensure_python > "$TMP/new-uv-path"
 [[ "$UV_BIN" == "$HOME/.local/bin/uv" ]]
+grep -Fxq "$HOME/.local/bin/uv" "$TMP/new-uv-path"
 [[ ":$PATH:" == *":$HOME/.local/bin:"* ]]
 grep -q 'astral.sh/uv/install.sh' "$CURL_LOG"
 grep -q '^sh <>' "$SH_LOG"
@@ -62,8 +63,9 @@ SH
 chmod +x "$TMP/existing-bin/uv"
 export HOME="$TMP/existing-home"
 export PATH="$TMP/existing-bin:$BIN:/usr/bin:/bin"
-ensure_python
+ensure_python > "$TMP/existing-uv-path"
 [[ "$UV_BIN" == "$TMP/existing-bin/uv" ]]
+grep -Fxq "$TMP/existing-bin/uv" "$TMP/existing-uv-path"
 [[ ! -s "$CURL_LOG" ]]
 [[ $(grep -c '^uv <python> <install> <3.12>$' "$UV_LOG") -eq 1 ]]
 

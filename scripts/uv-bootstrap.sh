@@ -34,4 +34,5 @@ ensure_uv() {
 ensure_python() {
   ensure_uv
   "$UV_BIN" python install 3.12
+  printf '%s\n' "$UV_BIN"
 }
