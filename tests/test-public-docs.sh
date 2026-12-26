@@ -50,6 +50,26 @@ grep -q 'Manual smoke checklist' docs/operations.md || {
   echo "FAIL: operations docs do not include the manual smoke checklist" >&2
   exit 1
 }
+grep -q 'Logs and tracing' docs/operations.md || {
+  echo "FAIL: operations docs do not describe logs and tracing" >&2
+  exit 1
+}
+grep -q 'logs --job' docs/operations.md || {
+  echo "FAIL: operations docs do not show job log inspection" >&2
+  exit 1
+}
+grep -q 'logging.level' docs/operations.md || {
+  echo "FAIL: operations docs do not describe logging settings" >&2
+  exit 1
+}
+grep -q 'REMIXER_LOG_LEVEL' config/orchestrator.env.example || {
+  echo "FAIL: environment example does not mention log level override" >&2
+  exit 1
+}
+grep -q 'worker stderr' docs/troubleshooting.md || {
+  echo "FAIL: troubleshooting does not mention captured worker stderr" >&2
+  exit 1
+}
 
 if grep -vE '^[[:space:]]*(#|$)' config/orchestrator.env.example >/dev/null; then
   echo "FAIL: env example must contain comments/placeholders only" >&2

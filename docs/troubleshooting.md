@@ -106,6 +106,13 @@ Common findings:
 because of network restrictions or upstream changes; check the orchestrator
 job logs under `$REMIXER_HOME/logs/` and rerun the stage after fixing access.
 
+For a failed stage, inspect `remix-orchestrator logs --job <id>` and compare
+the worker stderr records in `$REMIXER_HOME/logs/jobs/job-<id>.jsonl` with
+orchestrator records sharing the same `trace_id`. Captured worker stderr is
+structured JSONL; malformed lines are wrapped and oversized output is capped.
+For an unknown upload outcome, inspect the upload error/event records and
+verify the YouTube account before any retry.
+
 ## Timer is installed but not firing
 
 Check:

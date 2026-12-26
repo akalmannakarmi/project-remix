@@ -119,6 +119,52 @@ from the offline suite:
 Read-only, configuration, and review commands do not take the worker lock.
 Only `tick` and `run` drain work. A busy lock is reported without blocking.
 
+## Logs and tracing
+
+Structured logs use compact schema-v1 JSONL. The orchestrator writes
+`$REMIXER_HOME/logs/orchestrator.jsonl`; worker stderr is captured and
+normalized into `$REMIXER_HOME/logs/jobs/job-<id>.jsonl` for each job attempt.
+Retries append to the same file. Workers themselves only write logs to stderr
+and never write shared log files.
+
+Each record has `log_schema_version`, UTC `ts`, `level`, `component`, `event`,
+`message`, `trace_id`, `span_id`, `parent_span_id`, `span_name`, `run_id`,
+`job_id`, `stage`, bounded `data`, optional `error`, and `duration_ms`.
+`span.start`/`span.end` records correlate nested operations. Worker processes
+inherit `REMIXER_TRACE_ID`, `REMIXER_PARENT_SPAN_ID`, `REMIXER_RUN_ID`,
+`REMIXER_JOB_ID`, `REMIXER_STAGE`, and `REMIXER_LOG_LEVEL`.
+
+Examples:
+
+```sh
+"${ORCH[@]}" --json logs --job 42
+"${ORCH[@]}" --json logs --trace 0123456789abcdef0123456789abcdef --level error
+"${ORCH[@]}" --json logs --run 12 --stage render --since 2026-12-26T00:00:00Z
+"${ORCH[@]}" --json events --job 42 --trace 0123456789abcdef0123456789abcdef
+```
+
+`logging.level` is `debug`, `info`, `warning`, `error`, or `critical`;
+`REMIXER_LOG_LEVEL` overrides the configured value for a process. The
+`logging.max_file_bytes` and `logging.backup_count` settings control global-log
+rotation. `logging.max_worker_stderr_bytes` bounds each captured worker stderr
+stream. `logging.retention_days` removes expired logs for jobs that are not
+queued or running; active job logs are preserved. Run `cleanup` to apply
+retention, and `doctor --json` checks that the active log file can be opened.
+
+Secrets are redacted from log fields, registered secret values, bearer tokens,
+token-like URL query values, and URL userinfo before logging. Never put raw
+tokens, authorization headers, cookies, webhook URLs, model request bodies, or
+signed media URLs into diagnostics. For manual worker investigation, inspect
+the matching job JSONL file; malformed or oversized stderr is normalized and
+bounded rather than copied raw.
+
+For a failed job, use `logs --job <id>` to find its trace, then follow
+`trace_id` across orchestrator and worker records and compare with
+`events --trace <trace-id>`. For an unknown upload outcome, use the last upload
+records and persisted events to establish whether YouTube returned a video ID.
+Check YouTube directly before retrying; never blindly repeat an uncertain
+upload.
+
 ## Safety behavior
 
 - Review is required unless `review.auto_approve` is explicitly enabled.
