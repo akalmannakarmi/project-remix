@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+grep -Fq "DEFAULT_REPO_URL='https://github.com/akalmannakarmi/project-remix.git'" "$ROOT/install.sh"
 SEED="$TMP/seed"
 BARE="$TMP/public.git"
 INSTALL_ROOT="$TMP/installed"

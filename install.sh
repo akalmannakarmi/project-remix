@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEFAULT_REPO_URL='git@github.com:akalmannakarmi/project-remix'
+DEFAULT_REPO_URL='https://github.com/akalmannakarmi/project-remix.git'
 REPO_URL=${REMIXER_REPO_URL:-$DEFAULT_REPO_URL}
 ROOT=${REMIXER_ROOT:-"$HOME/Code/project-remix"}
 
