@@ -33,16 +33,16 @@ The installer installs `git`, `curl`, `ca-certificates`, `ffmpeg`, `tzdata`,
 Default target directory: `~/Code/project-remix` (override with
 `REMIXER_ROOT=/path/to/root`).
 
-Once the public repository is published, run:
+Run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/akalmannakarmi/project-remix/main/install.sh | bash
 ```
 
 If you already cloned the public repository:
 
 ```sh
-git clone https://github.com/OWNER/REPO.git ~/Code/project-remix
+git clone https://github.com/akalmannakarmi/project-remix.git ~/Code/project-remix
 cd ~/Code/project-remix
 bash install.sh
 ```

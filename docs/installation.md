@@ -14,7 +14,7 @@ the commands below.
 ## One-line bootstrap
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/akalmannakarmi/project-remix/main/install.sh | bash
 ```
 
 Environment overrides:
