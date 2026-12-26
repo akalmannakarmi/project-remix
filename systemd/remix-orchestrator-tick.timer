@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Remixer orchestrator ticks
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=remix-orchestrator-tick.service
+
+[Install]
+WantedBy=timers.target

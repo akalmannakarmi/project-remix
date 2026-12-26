@@ -1,0 +1,11 @@
+[Unit]
+Description=Run one Remixer orchestrator scheduling tick
+Wants=network-online.target jev-style.service
+After=network-online.target jev-style.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REMIXER_ROOT@/remix-orchestrator
+Environment=REMIXER_HOME=%h/.remixer
+EnvironmentFile=-%h/.config/remixer/orchestrator.env
+ExecStart=@UV_BIN@ run --quiet --project @REMIXER_ROOT@/remix-orchestrator remix-orchestrator tick
