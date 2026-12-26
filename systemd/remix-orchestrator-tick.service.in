@@ -8,4 +8,4 @@ Type=oneshot
 WorkingDirectory=@REMIXER_ROOT@/remix-orchestrator
 Environment=REMIXER_HOME=%h/.remixer
 EnvironmentFile=-%h/.config/remixer/orchestrator.env
-ExecStart=@UV_BIN@ run --quiet --project @REMIXER_ROOT@/remix-orchestrator remix-orchestrator tick
+ExecStart=:"@UV_BIN@" run --quiet --project "@REMIXER_ROOT_EXEC@" remix-orchestrator tick

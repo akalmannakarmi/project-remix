@@ -4,7 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=@JEV_BIN@ serve --release 0.8b-v3 --backend torch --device cpu --host 127.0.0.1 --port 8765
+ExecStart=:"@JEV_BIN@" serve --release 0.8b-v3 --backend torch --device cpu --host 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=5
 
