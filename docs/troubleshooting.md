@@ -38,10 +38,15 @@ ssh -T git@github.com
 gh auth status
 ```
 
-The installer tries SSH non-interactively first, then HTTPS without
-prompts. If you use a custom base URL, set `REMIXER_GIT_BASE`. Ensure there
-are no leftover partial directories; rerunning setup resumes cloning missing
-repositories and skips existing dirty ones.
+The public checkout and private service repos try SSH non-interactively first,
+then HTTPS without prompts. The one-line installer script itself is fetched
+over HTTPS. If you use a custom service-repository base URL, set
+`REMIXER_GIT_BASE`. Ensure there are no leftover partial directories; rerunning
+setup resumes cloning missing repositories and skips existing dirty ones.
+
+To check the public repository workflow without contacting GitHub, run
+`bash tests/test-install-ssh-preference.sh`; it uses a local bare Git fixture
+and verifies SSH is attempted before HTTPS fallback.
 
 ## `uv` or Python 3.12 is missing
 

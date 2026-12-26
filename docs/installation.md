@@ -67,8 +67,10 @@ the account running the installer:
 - **HTTPS with GitHub CLI/token**: `gh auth login` completed, or a credential
   helper/token configured for GitHub.
 
-The installer tries SSH non-interactively first, then HTTPS without prompting.
-If both fail it stops with instructions instead of hanging.
+The public repository and each private service repository try SSH first
+(non-interactively), then HTTPS without prompting. The public one-line
+bootstrap itself is fetched over HTTPS. If clone authentication fails, setup
+stops with instructions instead of hanging.
 
 ## Systemd user session
 
@@ -86,3 +88,25 @@ loginctl enable-linger "$USER"
 Re-run the installer. Clean service checkouts are fast-forwarded, dependencies
 are re-synced, and systemd units are re-rendered. Local edits, existing
 environment files, OAuth client files, and tokens are preserved.
+
+## Uninstall
+
+To disable and remove only Remixer's user systemd unit files:
+
+```sh
+bash "$HOME/Code/project-remix/scripts/systemd.sh" uninstall
+```
+
+This does not delete service checkouts, runtime data, OAuth files, or tokens.
+Review those paths and remove them manually only if you intend to discard them.
+
+## Offline verification
+
+From the public checkout, run:
+
+```sh
+bash tests/run-all.sh
+```
+
+This runs shell syntax checks, the offline fixture tests, and repository hygiene
+checks. It does not contact GitHub, YouTube, or the Jev model service.

@@ -74,6 +74,29 @@ Configure at least one allowed channel source, one or more labels, and a
 recipe before expecting useful output. Keep `review.auto_approve=false` and
 `publish.mode="private"` until you have reviewed renders and metadata.
 
+Example configuration (replace the channel URL and wording with sources and
+topics you have rights to use):
+
+```sh
+"${ORCH[@]}" --json source add 'https://www.youtube.com/@example' --rights permission --proof 'Permission reference'
+"${ORCH[@]}" --json label add funny --description 'Clearly humorous moments' --examples '["a playful punchline","an amusing reaction"]'
+"${ORCH[@]}" --json recipe add '{"name":"funny-long","labels":["funny"],"min_duration_ms":480000,"max_duration_ms":3600000,"max_clips_per_source":2,"format":"long","topic":null,"language":"en","reuse_sections":false,"allow_rights":["own","permission","free"],"title_template":"{label} moments #{number}","title_number":1,"candidate_sets":4}'
+```
+
+### Manual smoke checklist
+
+After installation on a supported host, verify the real environment separately
+from the offline suite:
+
+1. Confirm Jev health at `http://127.0.0.1:8765/healthz` and check both user
+   systemd units.
+2. Add the OAuth client file, run `youtube-login`, then run `doctor --json`.
+3. Configure a source, label, and recipe as above; run a dry-run and inspect
+   generated output.
+4. Review a render and metadata, then explicitly approve one combination.
+5. Verify any resulting YouTube upload is private. Never bypass review for this
+   smoke check.
+
 ## Running and inspecting work
 
 ```sh

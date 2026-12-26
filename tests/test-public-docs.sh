@@ -10,6 +10,7 @@ required=(
   "docs/operations.md"
   "docs/troubleshooting.md"
   "config/orchestrator.env.example"
+  "tests/run-all.sh"
 )
 
 for file in "${required[@]}"; do
@@ -23,6 +24,32 @@ grep -q 'Remixer' README.md || { echo "FAIL: README does not describe Remixer" >
 grep -q 'install.sh' README.md || { echo "FAIL: README does not mention install.sh" >&2; exit 1; }
 grep -q 'youtube-login' docs/operations.md || { echo "FAIL: operations doc does not mention youtube-login" >&2; exit 1; }
 grep -q 'REMIXER_HOME' config/orchestrator.env.example || { echo "FAIL: env example does not mention REMIXER_HOME" >&2; exit 1; }
+grep -q 'curl -fsSL https://raw.githubusercontent.com/akalmannakarmi/project-remix/main/install.sh | bash' README.md || {
+  echo "FAIL: README does not contain the public install command" >&2
+  exit 1
+}
+for flag in --no-system-deps --no-systemd --no-timer --no-jev --prefetch --skip-sync; do
+  grep -q -- "$flag" docs/installation.md || {
+    echo "FAIL: installation docs do not describe $flag" >&2
+    exit 1
+  }
+done
+grep -q 'SSH.*first' docs/installation.md || {
+  echo "FAIL: installation docs do not describe SSH-first repository access" >&2
+  exit 1
+}
+grep -q 'recipe add' docs/operations.md || {
+  echo "FAIL: operations docs do not show a recipe example" >&2
+  exit 1
+}
+grep -q 'uninstall' docs/installation.md || {
+  echo "FAIL: installation docs do not explain uninstall" >&2
+  exit 1
+}
+grep -q 'Manual smoke checklist' docs/operations.md || {
+  echo "FAIL: operations docs do not include the manual smoke checklist" >&2
+  exit 1
+}
 
 if grep -vE '^[[:space:]]*(#|$)' config/orchestrator.env.example >/dev/null; then
   echo "FAIL: env example must contain comments/placeholders only" >&2

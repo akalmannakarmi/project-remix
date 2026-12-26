@@ -47,6 +47,10 @@ cd ~/Code/project-remix
 bash install.sh
 ```
 
+The public checkout is cloned over SSH first, then HTTPS if SSH access is
+unavailable. The one-line bootstrap above remains HTTPS so it works without a
+preconfigured checkout.
+
 The installer is safe to re-run. It updates clean checkouts, preserves dirty
 checkouts and existing configuration, syncs each service's Python environment,
 installs and starts the Jev-Style service, installs the orchestrator systemd
@@ -68,3 +72,9 @@ configure scheduled publishing.
 - [Installation](docs/installation.md)
 - [Operations](docs/operations.md)
 - [Troubleshooting](docs/troubleshooting.md)
+
+Run the complete offline verification suite from this checkout with:
+
+```sh
+bash tests/run-all.sh
+```
