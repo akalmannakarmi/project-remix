@@ -1,0 +1,31 @@
+# Internal planning, mission logs, and agent instructions (never public)
+/plan/
+/mission/
+/missions/
+/AGENTS.md
+/new-plan.md
+
+# Internal workspace navigation docs; curated public docs live under docs/
+/docs/README.md
+/docs/architecture.md
+/docs/contracts/
+
+# Service repositories are cloned separately and kept private
+/remix-*/
+
+# Local development, runtime state, and secrets
+.superpowers/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.db
+*.db-shm
+*.db-wal
+.env
+*.log
+*.local
+dist/
+build/
+*.egg-info/
+.DS_Store
