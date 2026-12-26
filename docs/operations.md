@@ -1,0 +1,106 @@
+# Operations
+
+All examples assume `~/Code/project-remix` is the install root. The
+orchestrator command is available through its uv project:
+
+```sh
+ORCH=(uv run --quiet --project "$HOME/Code/project-remix/remix-orchestrator" remix-orchestrator)
+```
+
+Every command accepts `--json` and emits one JSON envelope on stdout.
+Diagnostics go to stderr. Exit codes: `0` success, `1` internal error,
+`2` invalid input, `3` not found, `4` conflict, `5` external failure,
+`6` authentication failure.
+
+## Services
+
+The installer creates and enables these user units:
+
+- `jev-style.service` — local decision model on `127.0.0.1:8765`
+- `remix-orchestrator-tick.service` — one-shot scheduler tick
+- `remix-orchestrator-tick.timer` — hourly persistent timer
+
+Useful commands:
+
+```sh
+systemctl --user status jev-style.service
+systemctl --user status remix-orchestrator-tick.timer
+systemctl --user list-timers remix-orchestrator-tick.timer
+systemctl --user start remix-orchestrator-tick.service
+systemctl --user disable --now remix-orchestrator-tick.timer
+journalctl --user -u remix-orchestrator-tick.service
+journalctl --user -u jev-style.service
+```
+
+Check the model service:
+
+```sh
+curl -fsS http://127.0.0.1:8765/healthz
+```
+
+Non-secret runtime overrides belong in
+`~/.config/remixer/orchestrator.env` (for example `REMIXER_HOME`). Do not put
+OAuth client secrets, tokens, or API keys in the public repository.
+
+## YouTube OAuth
+
+1. Create/obtain a Google OAuth client and save the client secret JSON at
+   `$REMIXER_HOME/youtube_client_secret.json` (default `~/.remixer`).
+2. Keep the file private (`chmod 600`).
+3. Run:
+
+```sh
+cd ~/Code/project-remix
+"${ORCH[@]}" youtube-login
+"${ORCH[@]}" doctor --json
+```
+
+The uploader writes `$REMIXER_HOME/youtube_token.json` with mode `0600`.
+Never copy credentials into scripts, settings, the database, command output,
+or this repository.
+
+## Configuration commands
+
+```sh
+"${ORCH[@]}" --json config list
+"${ORCH[@]}" --json config set scripts.dir '"~/Code/project-remix"'
+"${ORCH[@]}" --json config set review.auto_approve false
+"${ORCH[@]}" --json source --help
+"${ORCH[@]}" --json label --help
+"${ORCH[@]}" --json recipe --help
+```
+
+Configure at least one allowed channel source, one or more labels, and a
+recipe before expecting useful output. Keep `review.auto_approve=false` and
+`publish.mode="private"` until you have reviewed renders and metadata.
+
+## Running and inspecting work
+
+```sh
+"${ORCH[@]}" --json status
+"${ORCH[@]}" --json jobs
+"${ORCH[@]}" --json runs
+"${ORCH[@]}" --json events
+"${ORCH[@]}" --json tick
+"${ORCH[@]}" --json run --stage discover --dry-run
+"${ORCH[@]}" --json review
+"${ORCH[@]}" --json approve <combination-id>
+"${ORCH[@]}" --json reject <combination-id>
+"${ORCH[@]}" --json retry <job-id>
+"${ORCH[@]}" --json pause
+"${ORCH[@]}" --json resume
+"${ORCH[@]}" --json cleanup
+"${ORCH[@]}" --json doctor
+```
+
+Read-only, configuration, and review commands do not take the worker lock.
+Only `tick` and `run` drain work. A busy lock is reported without blocking.
+
+## Safety behavior
+
+- Review is required unless `review.auto_approve` is explicitly enabled.
+- Uploads start private unless scheduled publishing is configured.
+- If an upload outcome is unknown, the orchestrator refuses to retry it
+  automatically; check the YouTube account before taking further action.
+- Before running `cleanup`, remember that source media retention is
+  controlled by `retention.source_days`; analysis artifacts are kept.
