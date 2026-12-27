@@ -59,6 +59,31 @@ def truncate(text, limit=160):
     return normalized[: max(0, limit - 1)] + "…"
 
 
+def _text_value(value):
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def _json_safe(value):
+    if isinstance(value, dict):
+        return {
+            (_text_value(key) if key is not None else ""): _json_safe(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
 def _count_statuses(db, table, statuses, since_iso=None, time_column="created_at"):
     result = {name: 0 for name in statuses}
     sql = f"SELECT status, COUNT(*) AS count FROM {table}"
@@ -68,8 +93,9 @@ def _count_statuses(db, table, statuses, since_iso=None, time_column="created_at
         params = (since_iso,)
     sql += " GROUP BY status"
     for row in db.execute(sql, params):
-        if row["status"] in result:
-            result[row["status"]] = row["count"]
+        status_value = _text_value(row["status"])
+        if status_value in result:
+            result[status_value] = row["count"]
     return result
 
 
@@ -101,8 +127,9 @@ def _progress_slice(db, since_iso):
         params = (since_iso,)
     sql += " GROUP BY recipe ORDER BY recipe"
     for row in db.execute(sql, params):
-        if row["recipe"] is not None:
-            result["combinations_by_recipe"][row["recipe"]] = row["count"]
+        recipe = _text_value(row["recipe"])
+        if recipe is not None:
+            result["combinations_by_recipe"][recipe] = row["count"]
 
     sql = "SELECT visibility, COUNT(*) AS count FROM uploads"
     params = ()
@@ -111,8 +138,9 @@ def _progress_slice(db, since_iso):
         params = (since_iso,)
     sql += " GROUP BY visibility ORDER BY visibility"
     for row in db.execute(sql, params):
-        if row["visibility"] is not None:
-            result["uploads_by_visibility"][row["visibility"]] = row["count"]
+        visibility = _text_value(row["visibility"])
+        if visibility is not None:
+            result["uploads_by_visibility"][visibility] = row["count"]
     return result
 
 
@@ -131,11 +159,12 @@ def collect_queue(db):
     for row in db.execute(
         "SELECT stage, status, COUNT(*) AS count FROM jobs GROUP BY stage, status ORDER BY stage"
     ):
-        stage = row["stage"] or "unknown"
+        stage = _text_value(row["stage"]) or "unknown"
         counts = by_stage.setdefault(stage, {status: 0 for status in QUEUE_STATUSES})
-        if row["status"] in counts:
-            counts[row["status"]] = row["count"]
-            total[row["status"]] += row["count"]
+        status_value = _text_value(row["status"])
+        if status_value in counts:
+            counts[status_value] = row["count"]
+            total[status_value] += row["count"]
     return {"total": total, "by_stage": by_stage}
 
 
@@ -233,10 +262,11 @@ def collect_running(db, logs_dir, now, settings):
 def collect_settings(db):
     settings = {}
     for row in db.execute("SELECT key, value_json FROM settings"):
+        key = _text_value(row["key"])
         try:
-            settings[row["key"]] = json.loads(row["value_json"])
+            settings[key] = json.loads(row["value_json"])
         except (ValueError, TypeError):
-            settings[row["key"]] = row["value_json"]
+            settings[key] = row["value_json"]
     return settings
 
 
@@ -325,8 +355,8 @@ def collect_health(home, settings, runner=subprocess.run, jev_url=None):
         paused = False
     services = {
         "tick_timer": systemd_status("remix-orchestrator-tick.timer", runner),
-        "tick_service": systemd_status("remix-orchestrator-tick.service", runner),
-        "jev_style": systemd_status("jev-style.service", runner),
+        "tick_service": {"state": systemd_status("remix-orchestrator-tick.service", runner)["state"]},
+        "jev_style": {"state": systemd_status("jev-style.service", runner)["state"]},
     }
     try:
         free = round(shutil.disk_usage(home).free / 2**30, 1)
@@ -475,14 +505,14 @@ def collect_recent(db, since_iso):
         "SELECT id, youtube_video_id, title, visibility, status, uploaded_at "
         "FROM uploads ORDER BY id DESC LIMIT 5"
     ):
-        uploads.append(dict(row))
+        uploads.append(_json_safe(dict(row)))
 
     events = []
     rows = db.execute(
         "SELECT id, created_at, stage, level, message FROM events ORDER BY id DESC LIMIT 10"
     ).fetchall()
     for row in reversed(rows):
-        item = dict(row)
+        item = _json_safe(dict(row))
         item["message"] = truncate(item.get("message"))
         events.append(item)
 
@@ -493,17 +523,15 @@ def collect_recent(db, since_iso):
         ("failed",),
     )
     for row in rows:
+        finished = _text_value(row["finished_at"])
         item = {
             "job_id": row["id"],
-            "stage": row["stage"],
+            "stage": _text_value(row["stage"]),
             "attempts": row["attempts"],
-            "finished_at": row["finished_at"],
+            "finished_at": finished,
             "error": truncate(row["last_error"]),
             "in_window": since_iso is None
-            or (
-                row["finished_at"] is not None
-                and row["finished_at"] >= since_iso
-            ),
+            or (finished is not None and finished >= since_iso),
         }
         failures.append(item)
     return {
@@ -520,7 +548,7 @@ def resolve_window(db, since):
         "SELECT updated_at FROM settings WHERE key = ? LIMIT 1", ("worker.paused",)
     ).fetchone()
     if row and row["updated_at"]:
-        return row["updated_at"], "worker_setting"
+        return _text_value(row["updated_at"]), "worker_setting"
     return None, "all_time"
 
 
@@ -574,10 +602,15 @@ def main(argv=None):
         return 1
     except ValueError as exc:
         parser.error(str(exc))
-    if args.json:
-        print(json.dumps(snapshot, indent=2))
-    else:
-        print(render_snapshot(snapshot))
+    safe_snapshot = _json_safe(snapshot)
+    try:
+        if args.json:
+            print(json.dumps(safe_snapshot, indent=2))
+        else:
+            print(render_snapshot(safe_snapshot))
+    except (TypeError, ValueError, OverflowError) as exc:
+        print(f"remixer-status: cannot render snapshot: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

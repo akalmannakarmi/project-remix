@@ -227,7 +227,10 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(status.collect_attention(snapshot), [])
 
     def test_systemd_status_parses_properties_and_handles_failures(self):
+        calls = []
+
         def good_runner(command, **kwargs):
+            calls.append((command, kwargs))
             return SimpleNamespace(
                 returncode=0,
                 stdout="ActiveState=active\nSubState=waiting\nLastTriggerUSec=Sun 2026-12-27 20:00:00 UTC\nNextElapseUSecRealtime=Sun 2026-12-27 21:00:00 UTC\n",
@@ -239,6 +242,17 @@ class StatusTests(unittest.TestCase):
             "last_trigger": "Sun 2026-12-27 20:00:00 UTC",
             "next_elapse": "Sun 2026-12-27 21:00:00 UTC",
         })
+        self.assertEqual(calls[0][1]["timeout"], 2)
+        self.assertEqual(calls[0][0][:5], [
+            "systemctl", "--user", "show", "remixer.timer", "--property=ActiveState",
+        ])
+        for stdout in ("", "ActiveState=active\n", "LastTriggerUSec=n/a\n"):
+            partial = status.systemd_status(
+                "x", lambda *a, _out=stdout, **kw: SimpleNamespace(returncode=0, stdout=_out, stderr="")
+            )
+            self.assertEqual(partial["state"], "unknown" if "ActiveState" not in stdout else "active")
+            self.assertIsNone(partial["last_trigger"])
+            self.assertIsNone(partial["next_elapse"])
         self.assertEqual(
             status.systemd_status("x", lambda *a, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired("systemctl", 2)))["state"],
             "unknown",
@@ -370,23 +384,33 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.home.iterdir()), before)
 
     def test_cli_json_output_and_missing_db_exit_2(self):
+        empty_bin = self.home / "empty-bin"
+        empty_bin.mkdir(exist_ok=True)
+        env = {**os.environ, "PATH": str(empty_bin), "REMIXER_JEV_URL": "http://127.0.0.1:1"}
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", str(self.home),
              "--json", "--now", "2026-12-27T21:30:00Z"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=env,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertEqual(payload["window"]["source"], "worker_setting")
         self.assertIn("progress", payload)
+        self.assertEqual(payload["health"]["services"]["tick_service"], {"state": "unknown"})
+        self.assertEqual(payload["health"]["services"]["jev_style"], {"state": "unknown"})
+        self.assertIn("last_trigger", payload["health"]["services"]["tick_timer"])
         with tempfile.TemporaryDirectory() as empty:
+            before = sorted(Path(empty).iterdir())
             missing = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", empty, "--json"],
-                capture_output=True, text=True,
+                capture_output=True, text=True, env=env,
             )
+            after = sorted(Path(empty).iterdir())
         self.assertEqual(missing.returncode, 2)
         self.assertIn("state database not found", missing.stderr)
+        self.assertNotIn("Traceback", missing.stderr)
         self.assertEqual(missing.stdout, "")
+        self.assertEqual(after, before)
 
     def test_cli_unreadable_db_exit_1_no_traceback(self):
         with tempfile.TemporaryDirectory() as empty:
@@ -425,6 +449,139 @@ class StatusTests(unittest.TestCase):
         rendered = status.render_snapshot(snapshot)
         self.assertIn("unknown", rendered)
         self.assertIn("??:?? -", rendered)
+        self.assertIn("videos: none", rendered)
+
+    def test_cli_worker_log_missing_empty_truncated_and_junk_show_unknown_phase(self):
+        self.db.close()
+        writable = sqlite3.connect(self.home / "state.db")
+        started = "2026-12-27T20:27:00Z"
+        writable.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (23, "parse", json.dumps({"video_id": "B1dWbiXnz_s"}), "running", 1, None, started, None, started),
+        )
+        writable.commit()
+        writable.close()
+        logs = self.home / "logs" / "jobs"
+        logs.mkdir(parents=True)
+        log = logs / "job-23.jsonl"
+        variants = [
+            None,
+            "",
+            '{"event": "span.start", "span_id": "x", "ts": ',
+            "not json\n" + json.dumps({"event": "span.start", "span_id": 1, "span_name": "bad", "ts": "2026-12-27T20:00:00Z"}) + "\n",
+        ]
+        empty_bin = self.home / "empty-bin"
+        empty_bin.mkdir(exist_ok=True)
+        env = {**os.environ, "PATH": str(empty_bin), "REMIXER_JEV_URL": "http://127.0.0.1:1"}
+        for variant in variants:
+            if variant is None:
+                log.unlink(missing_ok=True)
+            else:
+                log.write_text(variant, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", str(self.home),
+                 "--now", "2026-12-27T21:30:00Z"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("phase: unknown (0s)", result.stdout)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_cli_readonly_snapshot_with_live_wal_writer_creates_no_files(self):
+        self.db.close()
+        writable = sqlite3.connect(self.home / "state.db")
+        self.assertEqual(writable.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+        writable.commit()
+        writable.execute("BEGIN IMMEDIATE")
+        writable.execute(
+            "INSERT INTO videos VALUES (?, ?, ?, ?)",
+            ("v4", "fetched", "2026-12-27T20:30:00Z", "2026-12-27T20:30:00Z"),
+        )
+        empty_bin = self.home / "empty-bin"
+        empty_bin.mkdir(exist_ok=True)
+        before = sorted(path.name for path in self.home.iterdir())
+        env = {**os.environ, "PATH": str(empty_bin), "REMIXER_JEV_URL": "http://127.0.0.1:1"}
+        try:
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", str(self.home),
+                 "--json", "--now", "2026-12-27T21:30:00Z"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["progress"]["total"]["videos"]["fetched"], 0)
+            self.assertEqual(sorted(path.name for path in self.home.iterdir()), before)
+            self.assertNotIn("Traceback", result.stderr)
+        finally:
+            writable.rollback()
+            writable.close()
+
+    def test_cli_garbage_blob_values_do_not_traceback_in_json_mode(self):
+        self.db.close()
+        writable = sqlite3.connect(self.home / "state.db")
+        writable.execute(
+            "INSERT INTO combinations VALUES (?, ?, ?, ?)",
+            (9, b"\xff\xfe", "accepted", "2026-12-27T20:00:00Z"),
+        )
+        writable.execute(
+            "INSERT INTO uploads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (9, 9, b"\xff", b"\xfe", "uploaded", None, "2026-12-27T20:00:00Z", "2026-12-27T20:00:00Z"),
+        )
+        writable.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (9, "parse", "{}", "failed", 1, b"\xff", None, b"\xff", "2026-12-27T20:00:00Z"),
+        )
+        writable.commit()
+        writable.close()
+        empty_bin = self.home / "empty-bin"
+        empty_bin.mkdir(exist_ok=True)
+        env = {**os.environ, "PATH": str(empty_bin), "REMIXER_JEV_URL": "http://127.0.0.1:1"}
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", str(self.home),
+             "--json", "--now", "2026-12-27T21:30:00Z"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertIn("combinations_by_recipe", payload["progress"]["total"])
+        self.assertIn("uploads_by_visibility", payload["progress"]["total"])
+
+    def test_empty_garbage_counts_and_durations_are_zero_filled(self):
+        self.db.close()
+        writable = sqlite3.connect(self.home / "state.db")
+        for table in ("settings", "videos", "sections", "combinations", "uploads", "jobs", "events", "runs"):
+            writable.execute(f"DELETE FROM {table}")
+        writable.execute(
+            "INSERT INTO uploads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (1, None, None, None, "weird", None, None, "not a timestamp"),
+        )
+        writable.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (1, "parse", "{}", "running", None, None, "bad", None, None),
+        )
+        writable.execute("INSERT INTO runs VALUES (?, ?)", (1, b"\xff"))
+        writable.commit()
+        writable.close()
+        snapshot = status.build_snapshot(
+            self.home,
+            datetime(2026, 12, 27, 21, 30, tzinfo=timezone.utc),
+            runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+            jev_url="http://127.0.0.1:1",
+        )
+        self.assertEqual(snapshot["progress"]["window"]["videos"], {
+            "discovered": 0, "fetched": 0, "analysed": 0, "failed": 0,
+        })
+        self.assertEqual(snapshot["progress"]["window"]["uploads"], {
+            "uploading": 0, "uploaded": 0, "failed": 0,
+        })
+        self.assertEqual(snapshot["progress"]["window"]["uploads_by_visibility"], {
+            "private": 0, "scheduled": 0,
+        })
+        self.assertEqual(snapshot["current"]["running_jobs"][0]["elapsed_sec"], 0)
+        rendered = status.render_snapshot(snapshot)
+        self.assertIn("running 0s", rendered)
+        self.assertIn("phase: unknown (0s)", rendered)
         self.assertIn("videos: none", rendered)
 
 
