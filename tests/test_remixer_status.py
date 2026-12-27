@@ -1,12 +1,16 @@
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -222,6 +226,134 @@ class StatusTests(unittest.TestCase):
         }
         self.assertEqual(status.collect_attention(snapshot), [])
 
+    def test_systemd_status_parses_properties_and_handles_failures(self):
+        def good_runner(command, **kwargs):
+            return SimpleNamespace(
+                returncode=0,
+                stdout="ActiveState=active\nSubState=waiting\nLastTriggerUSec=Sun 2026-12-27 20:00:00 UTC\nNextElapseUSecRealtime=Sun 2026-12-27 21:00:00 UTC\n",
+                stderr="",
+            )
+        result = status.systemd_status("remixer.timer", good_runner)
+        self.assertEqual(result, {
+            "state": "active",
+            "last_trigger": "Sun 2026-12-27 20:00:00 UTC",
+            "next_elapse": "Sun 2026-12-27 21:00:00 UTC",
+        })
+        self.assertEqual(
+            status.systemd_status("x", lambda *a, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired("systemctl", 2)))["state"],
+            "unknown",
+        )
+        failed = lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="err")
+        self.assertEqual(status.systemd_status("x", failed)["state"], "unknown")
+
+    def test_jev_health_ok_and_unreachable(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == "/healthz" else 404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.assertEqual(status.jev_health(f"http://127.0.0.1:{server.server_port}"), "ok")
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+        self.assertEqual(status.jev_health("http://127.0.0.1:1", timeout=0.2), "unreachable")
+
+    def test_collect_health_reports_services_disk_paused(self):
+        def runner(command, **kwargs):
+            return SimpleNamespace(returncode=0, stdout="ActiveState=active\n", stderr="")
+        health = status.collect_health(
+            self.home, {"worker.paused": True}, runner=runner, jev_url="http://127.0.0.1:1"
+        )
+        self.assertTrue(health["worker_paused"])
+        self.assertEqual(set(health["services"]), {"tick_timer", "tick_service", "jev_style"})
+        self.assertGreater(health["disk_free_gib"], 0)
+        self.assertEqual(health["jev_health"], "unreachable")
+
+    def test_health_attention_when_paused_timer_inactive_jev_down_stale_tick(self):
+        snapshot = {
+            "current": {"running_jobs": []},
+            "failures": [],
+            "window": {"since": "2026-12-27T19:32:00Z"},
+            "progress": {"window": {"uploads": {"failed": 0}}},
+            "health": {
+                "worker_paused": True,
+                "services": {
+                    "tick_timer": {"state": "inactive"},
+                    "jev_style": {"state": "active"},
+                },
+                "jev_health": "unreachable",
+                "last_tick_at": "2026-12-27T17:00:00Z",
+            },
+            "generated_at": "2026-12-27T21:30:00Z",
+        }
+        self.assertEqual(status.collect_attention(snapshot), [
+            "worker is paused",
+            "tick timer is inactive",
+            "jev health check failed",
+        ])
+        snapshot["health"]["worker_paused"] = False
+        self.assertIn("no scheduler tick in over 3 hours", status.collect_attention(snapshot))
+        snapshot["health"]["last_tick_at"] = "2026-12-27T20:00:00Z"
+        self.assertNotIn("no scheduler tick in over 3 hours", status.collect_attention(snapshot))
+
+    def test_human_render_has_all_sections_and_key_values(self):
+        self.db.close()
+        writable = sqlite3.connect(self.home / "state.db")
+        started = "2026-12-27T20:27:00Z"
+        writable.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (23, "parse", json.dumps({"video_id": "B1dWbiXnz_s"}), "running", 1, None, started, None, started),
+        )
+        writable.commit()
+        writable.close()
+        logs = self.home / "logs" / "jobs"
+        logs.mkdir(parents=True)
+        (logs / "job-23.jsonl").write_text(
+            json.dumps({"event": "span.start", "span_id": "x", "span_name": "parse.refinement", "ts": "2026-12-27T21:20:00Z"}) + "\n",
+            encoding="utf-8",
+        )
+        fakebin = self.home / "bin"
+        fakebin.mkdir()
+        systemctl = fakebin / "systemctl"
+        systemctl.write_text(
+            "#!/bin/sh\nprintf 'ActiveState=active\\nLastTriggerUSec=Sun 2026-12-27 20:00:00 UTC\\nNextElapseUSecRealtime=Sun 2026-12-27 21:00:00 UTC\\n'\n",
+            encoding="utf-8",
+        )
+        systemctl.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", str(self.home),
+             "--now", "2026-12-27T21:30:00Z"],
+            capture_output=True, text=True,
+            env={**os.environ, "PATH": str(fakebin), "REMIXER_JEV_URL": "http://127.0.0.1:1"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for expected in ("HEALTH", "RIGHT NOW", "PROGRESS", "RECENT", "ATTENTION",
+                         "parse job #23", "B1dWbiXnz_s", "parse.refinement",
+                         "sections:", "event 2", "jev health check failed"):
+            self.assertIn(expected, result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_human_render_no_traceback_when_systemctl_missing(self):
+        empty_path = self.home / "empty-bin"
+        empty_path.mkdir()
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", str(self.home),
+             "--now", "2026-12-27T21:30:00Z"],
+            capture_output=True, text=True,
+            env={**os.environ, "PATH": str(empty_path), "REMIXER_JEV_URL": "http://127.0.0.1:1"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tick timer unknown", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_recent_events_last_10_chronological_and_failures_in_window_flag(self):
         recent = status.collect_recent(self.db, "2026-12-27T19:32:00Z")
         self.assertEqual([event["id"] for event in recent["recent_events"]], list(range(2, 12)))
@@ -231,6 +363,7 @@ class StatusTests(unittest.TestCase):
     def test_connect_readonly_does_not_create_files_or_write(self):
         before = sorted(path.name for path in self.home.iterdir())
         db = status.connect_readonly(self.home / "state.db")
+        self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone()[0], 2000)
         with self.assertRaises(sqlite3.OperationalError):
             db.execute("INSERT INTO videos VALUES ('x', 'failed', '', '')")
         db.close()
@@ -254,6 +387,45 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(missing.returncode, 2)
         self.assertIn("state database not found", missing.stderr)
         self.assertEqual(missing.stdout, "")
+
+    def test_cli_unreadable_db_exit_1_no_traceback(self):
+        with tempfile.TemporaryDirectory() as empty:
+            bad_db = Path(empty) / "state.db"
+            bad_db.write_text("not a sqlite database", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/remixer_status.py"), "--home", empty, "--json"],
+                capture_output=True, text=True,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read state database", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_empty_and_garbage_fields_render_without_traceback(self):
+        self.db.close()
+        writable = sqlite3.connect(self.home / "state.db")
+        for table in ("settings", "videos", "sections", "combinations", "uploads", "jobs", "events", "runs"):
+            writable.execute(f"DELETE FROM {table}")
+        writable.execute(
+            "INSERT INTO events VALUES (?, ?, ?, ?, ?)",
+            (1, "garbage timestamp", None, None, None),
+        )
+        writable.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (1, None, "[]", "running", None, None, "bad timestamp", None, None),
+        )
+        writable.commit()
+        writable.close()
+        snapshot = status.build_snapshot(
+            self.home,
+            datetime(2026, 12, 27, 21, 30, tzinfo=timezone.utc),
+            runner=lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr=""),
+            jev_url="http://127.0.0.1:1",
+        )
+        rendered = status.render_snapshot(snapshot)
+        self.assertIn("unknown", rendered)
+        self.assertIn("??:?? -", rendered)
+        self.assertIn("videos: none", rendered)
 
 
 if __name__ == "__main__":

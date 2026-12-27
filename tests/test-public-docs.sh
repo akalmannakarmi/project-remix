@@ -23,6 +23,18 @@ done
 grep -q 'Remixer' README.md || { echo "FAIL: README does not describe Remixer" >&2; exit 1; }
 grep -q 'install.sh' README.md || { echo "FAIL: README does not mention install.sh" >&2; exit 1; }
 grep -q 'youtube-login' docs/operations.md || { echo "FAIL: operations doc does not mention youtube-login" >&2; exit 1; }
+if [[ ! -r scripts/remixer_status.py ]]; then
+  echo "FAIL: operator status script is missing or unreadable" >&2
+  exit 1
+fi
+grep -q 'Operator status snapshot' docs/operations.md || {
+  echo "FAIL: operations docs do not describe the operator status snapshot" >&2
+  exit 1
+}
+grep -q 'remixer_status.py' docs/operations.md || {
+  echo "FAIL: operations docs do not show remixer_status.py" >&2
+  exit 1
+}
 grep -q 'REMIXER_HOME' config/orchestrator.env.example || { echo "FAIL: env example does not mention REMIXER_HOME" >&2; exit 1; }
 grep -q 'curl -fsSL https://raw.githubusercontent.com/akalmannakarmi/project-remix/main/install.sh | bash' README.md || {
   echo "FAIL: README does not contain the public install command" >&2

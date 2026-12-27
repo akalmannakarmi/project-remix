@@ -126,6 +126,18 @@ For cookie and Deno setup, see [Troubleshooting](troubleshooting.md#youtube-down
 Read-only, configuration, and review commands do not take the worker lock.
 Only `tick` and `run` drain work. A busy lock is reported without blocking.
 
+### Operator status snapshot
+
+For monitoring an unattended run, use the standalone, read-only status snapshot:
+
+```sh
+python3 ~/Code/project-remix/scripts/remixer_status.py
+python3 ~/Code/project-remix/scripts/remixer_status.py --json
+```
+
+It reads `$REMIXER_HOME/state.db`, worker JSONL logs, and user systemd units;
+the JSON option is useful for capturing or processing the same snapshot.
+
 ## Logs and tracing
 
 Structured logs use compact schema-v1 JSONL. The orchestrator writes

@@ -4,11 +4,14 @@
 import argparse
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
+from urllib.request import urlopen
 
 
 VIDEO_STATUSES = ("discovered", "fetched", "analysed", "failed")
@@ -253,7 +256,217 @@ def collect_attention(snapshot):
     if failed_uploads:
         since = (snapshot.get("window") or {}).get("since") or "all time"
         attention.append(f"{failed_uploads} upload(s) failed since {since}")
+    if "health" in snapshot:
+        health = snapshot.get("health") or {}
+        services = health.get("services") or {}
+        if health.get("worker_paused"):
+            attention.append("worker is paused")
+        timer_state = (services.get("tick_timer") or {}).get("state", "unknown")
+        if timer_state != "active":
+            attention.append(f"tick timer is {timer_state}")
+        jev_state = (services.get("jev_style") or {}).get("state", "unknown")
+        if jev_state != "active":
+            attention.append(f"jev-style is {jev_state}")
+        elif health.get("jev_health") != "ok":
+            attention.append("jev health check failed")
+        last_tick = health.get("last_tick_at")
+        generated = snapshot.get("generated_at")
+        if not health.get("worker_paused"):
+            stale = last_tick is None
+            if last_tick is not None:
+                try:
+                    stale = (parse_ts(generated) - parse_ts(last_tick)).total_seconds() > 3 * 60 * 60
+                except (ValueError, TypeError):
+                    stale = True
+            if stale:
+                attention.append("no scheduler tick in over 3 hours")
     return attention
+
+
+def systemd_status(unit, runner=subprocess.run):
+    command = [
+        "systemctl", "--user", "show", unit,
+        "--property=ActiveState", "--property=SubState",
+        "--property=LastTriggerUSec", "--property=NextElapseUSecRealtime",
+    ]
+    unknown = {"state": "unknown", "last_trigger": None, "next_elapse": None}
+    try:
+        result = runner(command, capture_output=True, text=True, timeout=2)
+        if result.returncode != 0:
+            return unknown
+        properties = {}
+        for line in (result.stdout or "").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                properties[key] = value
+        last = properties.get("LastTriggerUSec")
+        next_time = properties.get("NextElapseUSecRealtime")
+        return {
+            "state": properties.get("ActiveState") or "unknown",
+            "last_trigger": last if last and last != "n/a" else None,
+            "next_elapse": next_time if next_time and next_time != "n/a" else None,
+        }
+    except (OSError, subprocess.SubprocessError):
+        return unknown
+
+
+def jev_health(url, timeout=1.0):
+    url = url.rstrip("/") + "/healthz"
+    try:
+        with urlopen(url, timeout=timeout) as response:
+            return "ok" if response.status == 200 else "unreachable"
+    except Exception:
+        return "unreachable"
+
+
+def collect_health(home, settings, runner=subprocess.run, jev_url=None):
+    paused = settings.get("worker.paused", False)
+    if not isinstance(paused, bool):
+        paused = False
+    services = {
+        "tick_timer": systemd_status("remix-orchestrator-tick.timer", runner),
+        "tick_service": systemd_status("remix-orchestrator-tick.service", runner),
+        "jev_style": systemd_status("jev-style.service", runner),
+    }
+    try:
+        free = round(shutil.disk_usage(home).free / 2**30, 1)
+    except OSError:
+        free = 0.0
+    return {
+        "worker_paused": paused,
+        "services": services,
+        "jev_health": jev_health(
+            jev_url or os.environ.get("REMIXER_JEV_URL", "http://127.0.0.1:8765")
+        ),
+        "disk_free_gib": free,
+    }
+
+
+def format_utc(value):
+    try:
+        dt = value if isinstance(value, datetime) else parse_ts(value)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (ValueError, TypeError, AttributeError):
+        return "unknown"
+
+
+def format_duration(seconds):
+    try:
+        seconds = max(0, int(seconds))
+    except (TypeError, ValueError, OverflowError):
+        return "0s"
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
+
+
+def _status_line(label, counts):
+    pairs = [f"{key}={value}" for key, value in (counts or {}).items() if value]
+    return f"  {label}: " + (", ".join(pairs) if pairs else "none")
+
+
+def render_snapshot(snapshot):
+    snapshot = snapshot or {}
+    health = snapshot.get("health") or {}
+    services = health.get("services") or {}
+    timer = services.get("tick_timer") or {}
+    tick_service = services.get("tick_service") or {}
+    jev = services.get("jev_style") or {}
+    window = snapshot.get("window") or {}
+    since = window.get("since")
+    lines = [
+        "Remixer — 5-day run status",
+        format_utc(snapshot.get("generated_at")),
+        "",
+        "HEALTH",
+        "  " + ("paused" if health.get("worker_paused") else "worker running (unpaused)"),
+    ]
+    timer_parts = []
+    if timer.get("last_trigger"):
+        timer_parts.append(f"last {timer['last_trigger']}")
+    if timer.get("next_elapse"):
+        timer_parts.append(f"next {timer['next_elapse']}")
+    timer_suffix = " — " + " · ".join(timer_parts) if timer_parts else ""
+    lines.append(f"  tick timer {timer.get('state', 'unknown')}{timer_suffix}")
+    lines.append(f"  tick service {tick_service.get('state', 'unknown')}")
+    jev_text = "healthy" if health.get("jev_health") == "ok" else (health.get("jev_health") or "unreachable")
+    lines.append(f"  jev-style {jev.get('state', 'unknown')} / {jev_text}")
+    lines.append(f"  disk {health.get('disk_free_gib', 0)} GiB free")
+    lines.append(f"  window since {format_utc(since)}" if since else "  window all time")
+
+    current = snapshot.get("current") or {}
+    queue = current.get("queue") or {}
+    totals = queue.get("total") or {}
+    lines.extend(["", "RIGHT NOW"])
+    running_jobs = current.get("running_jobs") or []
+    for job in running_jobs:
+        pct = job.get("timeout_pct")
+        pct_text = f"{pct}%" if pct is not None else "unknown"
+        lines.append(
+            f"  {job.get('stage', 'unknown')} job #{job.get('job_id', '?')} — "
+            f"{job.get('target') or '?'} — running {format_duration(job.get('elapsed_sec'))} "
+            f"(timeout {job.get('timeout_sec', 0)}s, {pct_text})"
+        )
+        phase = job.get("phase") or "unknown"
+        lines.append(f"    phase: {phase} ({format_duration(job.get('phase_elapsed_sec'))})")
+    lines.append(
+        "  queue: "
+        f"{totals.get('running', 0)} running · {totals.get('queued', 0)} queued · "
+        f"{totals.get('done', 0)} done · {totals.get('failed', 0)} failed"
+    )
+    for stage, counts in (queue.get("by_stage") or {}).items():
+        if any((counts or {}).get(name, 0) for name in QUEUE_STATUSES):
+            lines.append(_status_line(stage, counts))
+
+    progress = snapshot.get("progress") or {}
+    window_progress = progress.get("window") or {}
+    total_progress = progress.get("total") or {}
+    lines.extend(["", "PROGRESS"])
+    lines.append(_status_line("videos", window_progress.get("videos")))
+    lines.append(
+        f"  sections: {total_progress.get('sections', 0)} total · "
+        f"{window_progress.get('sections', 0)} in window"
+    )
+    recipes = window_progress.get("combinations_by_recipe") or {}
+    recipes_text = ", ".join(f"{key}={value}" for key, value in recipes.items()) or "none"
+    lines.append(f"  recipes: {window_progress.get('recipes_configured', 0)} configured · {recipes_text}")
+    lines.append(_status_line("combinations", window_progress.get("combinations")))
+    upload_counts = window_progress.get("uploads") or {}
+    visibility = window_progress.get("uploads_by_visibility") or {}
+    uploads_text = ", ".join(f"{key}={value}" for key, value in upload_counts.items() if value) or "none"
+    visibility_text = ", ".join(f"{key}={value}" for key, value in visibility.items() if value)
+    if visibility_text:
+        uploads_text += f" ({visibility_text})"
+    lines.append(f"  uploads: {uploads_text}")
+    recent_uploads = snapshot.get("recent_uploads") or []
+    if recent_uploads:
+        latest = recent_uploads[0]
+        if latest.get("youtube_video_id"):
+            lines.append(
+                f"  latest upload {latest.get('youtube_video_id')} "
+                f"{latest.get('visibility') or 'unknown'} {format_utc(latest.get('uploaded_at'))}"
+            )
+
+    lines.extend(["", "RECENT"])
+    events = snapshot.get("recent_events") or []
+    if events:
+        for event in events:
+            try:
+                clock = parse_ts(event.get("created_at")).strftime("%H:%M")
+            except (ValueError, TypeError):
+                clock = "??:??"
+            lines.append(f"  {clock} {event.get('stage') or '-'} {truncate(event.get('message'))}")
+    else:
+        lines.append("  no events")
+
+    lines.extend(["", "ATTENTION"])
+    attention = snapshot.get("attention") or []
+    lines.extend(f"  - {truncate(item)}" for item in attention)
+    if not attention:
+        lines.append("  none")
+    return "\n".join(lines)
 
 
 def collect_recent(db, since_iso):
@@ -311,7 +524,7 @@ def resolve_window(db, since):
     return None, "all_time"
 
 
-def build_snapshot(home, now, since=None):
+def build_snapshot(home, now, since=None, runner=subprocess.run, jev_url=None):
     db_path = Path(home) / "state.db"
     with connect_readonly(db_path) as db:
         since_iso, source = resolve_window(db, since)
@@ -320,15 +533,22 @@ def build_snapshot(home, now, since=None):
         recent = collect_recent(db, since_iso)
         settings = collect_settings(db)
         running = collect_running(db, Path(home) / "logs" / "jobs", now, settings)
+        health = collect_health(home, settings, runner=runner, jev_url=jev_url)
+        latest_run = db.execute(
+            "SELECT started_at FROM runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        health["last_tick_at"] = latest_run["started_at"] if latest_run else None
         snapshot = {
             "generated_at": now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "home": str(Path(home).expanduser().resolve()),
             "window": {"since": since_iso, "source": source},
             "progress": progress,
             "current": {"running_jobs": running, "queue": queue},
+            "health": health,
             **recent,
         }
         snapshot["attention"] = collect_attention(snapshot)
+        health.pop("last_tick_at", None)
     return snapshot
 
 
@@ -357,7 +577,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps(snapshot, indent=2))
     else:
-        print("Remixer status snapshot (human renderer coming soon)")
+        print(render_snapshot(snapshot))
     return 0
 
 
