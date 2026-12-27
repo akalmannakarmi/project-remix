@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -16,6 +17,14 @@ COMBINATION_STATUSES = (
 )
 UPLOAD_STATUSES = ("uploading", "uploaded", "failed")
 QUEUE_STATUSES = ("queued", "running", "done", "failed")
+STAGES = ("discover", "parse", "generate", "render", "upload")
+DEFAULT_TIMEOUTS = {
+    "discover": 300,
+    "parse": 3600,
+    "generate": 600,
+    "render": 1800,
+    "upload": 1800,
+}
 
 
 def parse_ts(value):
@@ -114,6 +123,8 @@ def collect_progress(db, since_iso):
 def collect_queue(db):
     total = {status: 0 for status in QUEUE_STATUSES}
     by_stage = {}
+    for stage in STAGES:
+        by_stage[stage] = {status: 0 for status in QUEUE_STATUSES}
     for row in db.execute(
         "SELECT stage, status, COUNT(*) AS count FROM jobs GROUP BY stage, status ORDER BY stage"
     ):
@@ -123,6 +134,126 @@ def collect_queue(db):
             counts[row["status"]] = row["count"]
             total[row["status"]] += row["count"]
     return {"total": total, "by_stage": by_stage}
+
+
+def job_target(stage, payload):
+    if stage == "parse":
+        return payload.get("video_id")
+    if stage == "generate":
+        return payload.get("recipe")
+    if stage in ("render", "upload") and payload.get("combination_id") is not None:
+        return f"combination #{payload['combination_id']}"
+    if stage == "discover":
+        return payload.get("source_url")
+    return None
+
+
+def active_phase(log_path):
+    open_spans = {}
+    try:
+        with Path(log_path).open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                event = record.get("event")
+                span_id = record.get("span_id")
+                span_name = record.get("span_name")
+                ts = record.get("ts")
+                if not all(isinstance(value, str) for value in (event, span_id, span_name, ts)):
+                    continue
+                try:
+                    parsed_ts = parse_ts(ts)
+                except ValueError:
+                    continue
+                if event == "span.start":
+                    open_spans[span_id] = (parsed_ts, span_name, ts)
+                elif event == "span.end":
+                    open_spans.pop(span_id, None)
+    except OSError:
+        return None
+    if not open_spans:
+        return None
+    _, name, since = max(open_spans.values(), key=lambda span: span[0])
+    return {"name": name, "since": since}
+
+
+def collect_running(db, logs_dir, now, settings):
+    running = []
+    rows = db.execute(
+        "SELECT id, stage, payload_json, started_at FROM jobs "
+        "WHERE status = ? ORDER BY id",
+        ("running",),
+    )
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (ValueError, TypeError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        stage = row["stage"] or "unknown"
+        try:
+            started = parse_ts(row["started_at"])
+            elapsed = max(0, int((now.astimezone(timezone.utc) - started).total_seconds()))
+        except (ValueError, TypeError, AttributeError):
+            elapsed = 0
+        timeout = settings.get(f"scripts.timeout.{stage}", DEFAULT_TIMEOUTS.get(stage, 0))
+        if isinstance(timeout, bool) or not isinstance(timeout, int):
+            timeout = DEFAULT_TIMEOUTS.get(stage, 0)
+        timeout_pct = int(elapsed * 100 / timeout) if timeout > 0 else None
+        phase = active_phase(Path(logs_dir) / f"job-{row['id']}.jsonl")
+        try:
+            phase_elapsed = max(
+                0,
+                int((now.astimezone(timezone.utc) - parse_ts(phase["since"])).total_seconds()),
+            ) if phase else 0
+        except (ValueError, TypeError, AttributeError):
+            phase_elapsed = 0
+        running.append({
+            "job_id": row["id"],
+            "stage": stage,
+            "target": job_target(stage, payload),
+            "started_at": row["started_at"],
+            "elapsed_sec": elapsed,
+            "timeout_sec": timeout,
+            "timeout_pct": timeout_pct,
+            "phase": phase["name"] if phase else None,
+            "phase_elapsed_sec": phase_elapsed,
+        })
+    return running
+
+
+def collect_settings(db):
+    settings = {}
+    for row in db.execute("SELECT key, value_json FROM settings"):
+        try:
+            settings[row["key"]] = json.loads(row["value_json"])
+        except (ValueError, TypeError):
+            settings[row["key"]] = row["value_json"]
+    return settings
+
+
+def collect_attention(snapshot):
+    attention = []
+    current = snapshot.get("current") or {}
+    for job in current.get("running_jobs") or []:
+        pct = job.get("timeout_pct")
+        if isinstance(pct, int) and pct >= 80:
+            attention.append(f"job #{job.get('job_id')} {job.get('stage', 'unknown')} at {pct}% of timeout")
+    failed_jobs = sum(1 for failure in snapshot.get("failures") or [] if failure.get("in_window"))
+    if failed_jobs:
+        since = (snapshot.get("window") or {}).get("since") or "all time"
+        attention.append(f"{failed_jobs} job(s) failed since {since}")
+    progress = snapshot.get("progress") or {}
+    failed_uploads = ((progress.get("window") or {}).get("uploads") or {}).get("failed", 0)
+    if failed_uploads:
+        since = (snapshot.get("window") or {}).get("since") or "all time"
+        attention.append(f"{failed_uploads} upload(s) failed since {since}")
+    return attention
 
 
 def collect_recent(db, since_iso):
@@ -187,21 +318,24 @@ def build_snapshot(home, now, since=None):
         progress = collect_progress(db, since_iso)
         queue = collect_queue(db)
         recent = collect_recent(db, since_iso)
-    generated_at = now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    return {
-        "generated_at": generated_at,
-        "home": str(Path(home).expanduser().resolve()),
-        "window": {"since": since_iso, "source": source},
-        "progress": progress,
-        "current": {"queue": queue},
-        **recent,
-    }
+        settings = collect_settings(db)
+        running = collect_running(db, Path(home) / "logs" / "jobs", now, settings)
+        snapshot = {
+            "generated_at": now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "home": str(Path(home).expanduser().resolve()),
+            "window": {"since": since_iso, "source": source},
+            "progress": progress,
+            "current": {"running_jobs": running, "queue": queue},
+            **recent,
+        }
+        snapshot["attention"] = collect_attention(snapshot)
+    return snapshot
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="remixer-status")
     parser.add_argument("--home", type=Path, default=Path(
-        __import__("os").environ.get("REMIXER_HOME", "~/.remixer")
+        os.environ.get("REMIXER_HOME", "~/.remixer")
     ).expanduser())
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--now")

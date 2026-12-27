@@ -122,6 +122,106 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(queue["total"], {"queued": 1, "running": 0, "done": 1, "failed": 2})
         self.assertEqual(queue["by_stage"]["parse"], {"queued": 0, "running": 0, "done": 1, "failed": 2})
 
+    def test_job_target_for_each_stage(self):
+        self.assertEqual(status.job_target("parse", {"video_id": "v1"}), "v1")
+        self.assertEqual(status.job_target("generate", {"recipe": "funny"}), "funny")
+        self.assertEqual(status.job_target("render", {"combination_id": 7}), "combination #7")
+        self.assertEqual(status.job_target("upload", {"combination_id": 8}), "combination #8")
+        self.assertEqual(status.job_target("discover", {"source_url": "https://example.test"}), "https://example.test")
+        self.assertIsNone(status.job_target("other", {}))
+
+    def test_active_phase_returns_innermost_open_span(self):
+        log = self.home / "logs" / "jobs" / "job-23.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(
+            "\n".join([
+                json.dumps({"event": "span.start", "span_id": "root", "span_name": "command", "ts": "2026-12-27T20:00:00Z"}),
+                json.dumps({"event": "span.start", "span_id": "candidate", "span_name": "parse.candidates", "ts": "2026-12-27T20:01:00Z"}),
+                json.dumps({"event": "span.end", "span_id": "candidate", "span_name": "parse.candidates", "ts": "2026-12-27T20:02:00Z"}),
+                json.dumps({"event": "span.start", "span_id": "refinement", "span_name": "parse.refinement", "ts": "2026-12-27T20:03:00Z"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            status.active_phase(log),
+            {"name": "parse.refinement", "since": "2026-12-27T20:03:00Z"},
+        )
+
+    def test_active_phase_ignores_malformed_and_missing_log(self):
+        log = self.home / "malformed.jsonl"
+        log.write_text(
+            "not json\n"
+            + json.dumps({"event": "span.start", "span_id": "x", "span_name": "valid", "ts": "2026-12-27T20:00:00Z"})
+            + "\n"
+            + json.dumps({"event": "span.start", "span_id": 3, "span_name": "ignored", "ts": "2026-12-27T20:01:00Z"}),
+            encoding="utf-8",
+        )
+        self.assertEqual(status.active_phase(log), {"name": "valid", "since": "2026-12-27T20:00:00Z"})
+        self.assertIsNone(status.active_phase(self.home / "missing.jsonl"))
+
+    def test_running_job_fields_and_timeout_percent(self):
+        started = "2026-12-27T20:27:00Z"
+        payload = json.dumps({"video_id": "B1dWbiXnz_s"})
+        self.db.close()
+        writable = sqlite3.connect(self.home / "state.db")
+        writable.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (23, "parse", payload, "running", 1, None, started, None, started),
+        )
+        writable.execute(
+            "INSERT INTO settings VALUES (?, ?, ?)",
+            ("scripts.timeout.parse", "5400", None),
+        )
+        writable.commit()
+        writable.close()
+        self.db = status.connect_readonly(self.home / "state.db")
+        phase_file = self.home / "logs" / "jobs" / "job-23.jsonl"
+        phase_file.parent.mkdir(parents=True, exist_ok=True)
+        phase_file.write_text(
+            json.dumps({"event": "span.start", "span_id": "p", "span_name": "parse.refinement", "ts": "2026-12-27T21:20:00Z"}) + "\n",
+            encoding="utf-8",
+        )
+        jobs = status.collect_running(
+            self.db, self.home / "logs" / "jobs", datetime(2026, 12, 27, 21, 30, tzinfo=timezone.utc),
+            {"scripts.timeout.parse": 5400},
+        )
+        self.assertEqual(jobs[0]["elapsed_sec"], 3780)
+        self.assertEqual(jobs[0]["timeout_sec"], 5400)
+        self.assertEqual(jobs[0]["timeout_pct"], 70)
+        self.assertEqual(jobs[0]["target"], "B1dWbiXnz_s")
+        self.assertEqual(jobs[0]["phase"], "parse.refinement")
+        self.assertEqual(jobs[0]["phase_elapsed_sec"], 600)
+
+    def test_queue_by_stage_includes_all_stages(self):
+        queue = status.collect_queue(self.db)
+        self.assertEqual(
+            list(queue["by_stage"]),
+            ["discover", "parse", "generate", "render", "upload"],
+        )
+        self.assertEqual(queue["by_stage"]["discover"], {"queued": 0, "running": 0, "done": 0, "failed": 0})
+
+    def test_attention_timeout_and_window_failures_uploads(self):
+        snapshot = {
+            "current": {"running_jobs": [{"job_id": 9, "stage": "parse", "timeout_pct": 81}]},
+            "failures": [{"in_window": True}, {"in_window": False}],
+            "window": {"since": "2026-12-27T19:32:00Z"},
+            "progress": {"window": {"uploads": {"failed": 1}}},
+        }
+        self.assertEqual(status.collect_attention(snapshot), [
+            "job #9 parse at 81% of timeout",
+            "1 job(s) failed since 2026-12-27T19:32:00Z",
+            "1 upload(s) failed since 2026-12-27T19:32:00Z",
+        ])
+
+    def test_attention_empty_when_healthy(self):
+        snapshot = {
+            "current": {"running_jobs": [{"job_id": 1, "stage": "parse", "timeout_pct": 10}]},
+            "failures": [{"in_window": False}],
+            "window": {"since": None},
+            "progress": {"window": {"uploads": {"failed": 0}}},
+        }
+        self.assertEqual(status.collect_attention(snapshot), [])
+
     def test_recent_events_last_10_chronological_and_failures_in_window_flag(self):
         recent = status.collect_recent(self.db, "2026-12-27T19:32:00Z")
         self.assertEqual([event["id"] for event in recent["recent_events"]], list(range(2, 12)))
