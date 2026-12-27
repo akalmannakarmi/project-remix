@@ -113,6 +113,16 @@ structured JSONL; malformed lines are wrapped and oversized output is capped.
 For an unknown upload outcome, inspect the upload error/event records and
 verify the YouTube account before any retry.
 
+## YouTube downloads or discovery fail
+
+Check that `REMIXER_YTDLP_COOKIES_FILE` points to a readable Netscape-format
+cookie export and that the file is protected with `chmod 600`. Do not paste its
+contents, tokens, or authenticated URLs into logs or support requests. Check
+that Deno is installed and available on the `PATH` of the systemd user service;
+yt-dlp uses Deno for its EJS challenge solver. Run `remix-orchestrator doctor
+--json` and inspect the `ytdlp_cookies` and `ytdlp_js_runtime` checks. Renderer
+and picker dependency syncs install `yt-dlp[default]`.
+
 ## Timer is installed but not firing
 
 Check:

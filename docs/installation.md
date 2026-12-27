@@ -11,6 +11,12 @@ Other distributions fail with a clear message. You can still run the
 individual steps manually on another system; see the service repositories and
 the commands below.
 
+YouTube discovery and downloads require a Netscape-format cookies file
+configured with `REMIXER_YTDLP_COOKIES_FILE` (protect it with mode `0600`) and
+Deno on the service `PATH` for yt-dlp's EJS challenge solver. The renderer and
+picker install this support through `yt-dlp[default]` when dependencies are
+synced with `uv sync --frozen`.
+
 ## One-line bootstrap
 
 ```sh

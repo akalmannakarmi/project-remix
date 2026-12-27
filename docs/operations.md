@@ -42,6 +42,11 @@ Non-secret runtime overrides belong in
 `~/.config/remixer/orchestrator.env` (for example `REMIXER_HOME`). Do not put
 OAuth client secrets, tokens, or API keys in the public repository.
 
+For YouTube discovery and downloads, put the path to a Netscape-format cookie
+file in that environment file and protect the file with `chmod 600`. Ensure
+Deno is present on the `PATH` used by the user systemd service; yt-dlp uses it
+to solve YouTube EJS challenges. Run `doctor --json` to check both prerequisites.
+
 ## YouTube OAuth
 
 1. Create/obtain a Google OAuth client and save the client secret JSON at
@@ -96,6 +101,8 @@ from the offline suite:
 4. Review a render and metadata, then explicitly approve one combination.
 5. Verify any resulting YouTube upload is private. Never bypass review for this
    smoke check.
+
+For cookie and Deno setup, see [Troubleshooting](troubleshooting.md#youtube-downloads-or-discovery-fail).
 
 ## Running and inspecting work
 
